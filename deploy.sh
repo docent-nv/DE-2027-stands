@@ -55,46 +55,65 @@ chmod +x "$WORK/PVE-ASDaC-BASH.sh"
 
 # ---------- 2. Проверка образов ----------
 declare -A NEED=(
-    [Alt-SRV_11.1.qcow2]='Альт Сервер 11.1 (ISP, HQ-SRV, BR-SRV)'
+    [Alt-SRV_11.1.qcow2]='Альт Сервер 11.1 (ISP, HQ-SRV, BR-SRV и BR-FW в варианте 2)'
     [Alt-WS_11.2.qcow2]='Альт Рабочая станция 11.2 (HQ-CLI)'
     [EcoRouterOS.qcow2]='EcoRouterOS Pesto (HQ-RTR, BR-RTR)'
     [NGFW.qcow2]='Ideco NGFW v23 (BR-FW)'
-    [Additional.iso]='Additional.iso (только вариант 2 — задания 2 и 3)'
 )
-echo; info "Проверка образов в $IMG_DIR"
+variant=
+check_images=true
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+    case "${args[i]}" in
+        -var|--set-var-num) variant=${args[++i]:-} ;;
+        -sh|--show-config|-h|--help) check_images=false ;;
+    esac
+done
+
+required=()
+if $check_images && [[ $variant != 3 ]]; then
+    required=(Alt-SRV_11.1.qcow2 Alt-WS_11.2.qcow2 EcoRouterOS.qcow2)
+    if [[ $variant == 1 ]]; then
+        required+=(NGFW.qcow2)
+    elif [[ -z $variant ]]; then
+        info "Проверяем общие образы. Для варианта 1 дополнительно нужен NGFW.qcow2."
+    fi
+    echo; info "Проверка образов в $IMG_DIR"
+fi
+
 missing=0
-for f in Alt-SRV_11.1.qcow2 Alt-WS_11.2.qcow2 EcoRouterOS.qcow2 NGFW.qcow2 Additional.iso; do
+for f in "${required[@]}"; do
     p="$IMG_DIR/$f"
     if [[ ! -r "$p" ]]; then
         warn "нет файла ${c_warn}$f${c_0} — ${NEED[$f]}"; ((missing++)); continue
     fi
     size=$(du -h --apparent-size "$p" | cut -f1)
-    if [[ $f == *.qcow2 ]]; then
-        # формат и размер берём с верхнего уровня JSON: в новых версиях qemu-img (Proxmox 8.2+ / 9)
-        # первым идёт блок "children" с "format": "file" — это слой файла, а не формат образа
-        read -r fmt vsz < <(qemu-img info --output=json "$p" 2>/dev/null \
-            | python3 -c 'import json,sys; j=json.load(sys.stdin); print(j.get("format","?"), j.get("virtual-size",0))' 2>/dev/null)
-        vsz=${vsz:-0}
-        [[ $fmt == qcow2 ]] || { err "$f: формат «${fmt:-не определён}», ожидается qcow2"; ((missing++)); continue; }
-        ok "$f  (${size} на диске, виртуальный размер $((vsz/1024/1024/1024)) ГБ)"
-    else
-        ok "$f  ($size)"
-    fi
+    # Формат и размер берём с верхнего уровня JSON qemu-img.
+    read -r fmt vsz < <(qemu-img info --output=json "$p" 2>/dev/null \
+        | python3 -c 'import json,sys; j=json.load(sys.stdin); print(j.get("format","?"), j.get("virtual-size",0))' 2>/dev/null)
+    vsz=${vsz:-0}
+    [[ $fmt == qcow2 ]] || { err "$f: формат «${fmt:-не определён}», ожидается qcow2"; ((missing++)); continue; }
+    ok "$f  (${size} на диске, виртуальный размер $((vsz/1024/1024/1024)) ГБ)"
 done
-if [[ -f "$IMG_DIR/images.sha256" ]]; then
-    info "Сверка контрольных сумм по $IMG_DIR/images.sha256"
-    (cd "$IMG_DIR" && sha256sum -c --quiet images.sha256) && ok "контрольные суммы совпадают" || warn "есть несовпадения контрольных сумм — образ мог скопироваться с ошибкой"
+if (( ${#required[@]} )) && [[ -f "$IMG_DIR/images.sha256" ]]; then
+    checksums=$(awk '
+        BEGIN { for (i = 2; i < ARGC; i++) { wanted[ARGV[i]] = 1; delete ARGV[i] } }
+        { name = substr($0, 67); if (name in wanted) print }
+    ' "$IMG_DIR/images.sha256" "${required[@]}")
+    if [[ -n $checksums ]]; then
+        info "Сверка контрольных сумм по $IMG_DIR/images.sha256"
+        (cd "$IMG_DIR" && sha256sum -c --quiet <<<"$checksums") && ok "контрольные суммы совпадают" || warn "есть несовпадения контрольных сумм — образ мог скопироваться с ошибкой"
+    fi
 fi
 if (( missing )); then
     echo
-    warn "Не хватает файлов: $missing. Варианту 1 нужны образы Альт + EcoRouter + Ideco;"
-    warn "варианту 2 (задания 2 и 3) — ещё и Additional.iso."
+    warn "Отсутствуют или повреждены образы: $missing."
     read -r -p "Продолжить всё равно? [y/N]: " a </dev/tty; [[ $a =~ ^[yYдД]$ ]] || exit 1
 fi
 
 # ---------- 3. Ресурсы узла ----------
 mem_gb=$(awk '/MemTotal/{printf "%d", $2/1024/1024}' /proc/meminfo)
-info "ОЗУ узла: ${mem_gb} ГБ. Один стенд требует ≈ 23 ГБ (без учёта KSM)."
+info "ОЗУ узла: ${mem_gb} ГиБ. На один стенд выделяется 25 ГиБ (вариант 1) или 20 ГиБ (вариант 2)."
 
 # ---------- 4. Запуск PVE-ASDaC-BASH ----------
 echo; info "Запуск: ./PVE-ASDaC-BASH.sh -c configs/de27.conf -z $*"

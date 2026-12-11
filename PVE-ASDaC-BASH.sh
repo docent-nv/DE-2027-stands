@@ -2541,6 +2541,12 @@ function install_stands() {
     is_show_config=false
 
     configure_varnum || return 0
+    local block_reason
+    block_reason="$( get_dict_value "config_stand_${opt_sel_var}_var[stand_config]" deployment_block_reason )"
+    if [[ -n "$block_reason" ]]; then
+        echo_err "Вариант $opt_sel_var временно недоступен. $block_reason"
+        exit_clear 1
+    fi
     configure_standnum || return 0
     check_config install
 
