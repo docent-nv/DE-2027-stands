@@ -2547,6 +2547,18 @@ function install_stands() {
         echo_err "Вариант $opt_sel_var временно недоступен. $block_reason"
         exit_clear 1
     fi
+    if [[ "$( get_dict_value "config_stand_${opt_sel_var}_var[stand_config]" require_local_images )" == true ]]; then
+        local -n selected_profile="config_stand_${opt_sel_var}_var"
+        local image missing_image=false
+        while IFS= read -r image; do
+            if [[ ! -f "$image" || ! -r "$image" || ! -s "$image" ]]; then
+                echo_err "Вариант $opt_sel_var: недоступен или пуст файл $image"
+                missing_image=true
+            fi
+        done < <(printf '%s\n' "${selected_profile[@]}" |
+            sed -nE 's/^[[:space:]]*(boot_disk_[0-9]+|iso_[0-9]+)[[:space:]]*=[[:space:]]*(\/.*)/\2/p' | sort -u)
+        $missing_image && exit_clear 1
+    fi
     configure_standnum || return 0
     check_config install
 
